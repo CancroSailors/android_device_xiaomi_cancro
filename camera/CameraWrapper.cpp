@@ -24,6 +24,8 @@
 #define LOG_NDEBUG 0
 
 #define LOG_TAG "CameraWrapper"
+#include <stdlib.h>
+#include <string.h>
 #include <cutils/log.h>
 
 #include <utils/threads.h>
@@ -97,6 +99,46 @@ static int check_vendor_module()
     return rv;
 }
 
+/*
+ * Sailfish OS: 4K (3840x2160) video makes preview laggy and crashes
+ * playback on the Adreno 330; offer at most 1080p for video and preview.
+ */
+static const char UHD_SIZE[] = "3840x2160";
+static const char FHD_SIZE[] = "1920x1080";
+
+static void remove_uhd_size(android::CameraParameters &params, const char *key)
+{
+    const char *values = params.get(key);
+    if (!values || !strstr(values, UHD_SIZE))
+        return;
+
+    android::String8 filtered;
+    char *list = strdup(values);
+    char *save = NULL;
+    for (char *tok = strtok_r(list, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        if (!strcmp(tok, UHD_SIZE))
+            continue;
+        if (!filtered.isEmpty())
+            filtered.append(",");
+        filtered.append(tok);
+    }
+    free(list);
+    params.set(key, filtered.string());
+}
+
+static void cap_video_size(android::CameraParameters &params)
+{
+    remove_uhd_size(params, android::CameraParameters::KEY_SUPPORTED_VIDEO_SIZES);
+    remove_uhd_size(params, android::CameraParameters::KEY_SUPPORTED_PREVIEW_SIZES);
+
+    const char *size = params.get(android::CameraParameters::KEY_VIDEO_SIZE);
+    if (size && !strcmp(size, UHD_SIZE))
+        params.set(android::CameraParameters::KEY_VIDEO_SIZE, FHD_SIZE);
+    size = params.get(android::CameraParameters::KEY_PREVIEW_SIZE);
+    if (size && !strcmp(size, UHD_SIZE))
+        params.set(android::CameraParameters::KEY_PREVIEW_SIZE, FHD_SIZE);
+}
+
 static char *camera_fixup_getparams(int id __attribute__((unused)),
         const char *settings)
 {
@@ -107,6 +149,8 @@ static char *camera_fixup_getparams(int id __attribute__((unused)),
     ALOGV("%s: Original parameters:", __FUNCTION__);
     params.dump();
 #endif
+
+    cap_video_size(params);
 
 #if !LOG_NDEBUG
     ALOGV("%s: Fixed parameters:", __FUNCTION__);
@@ -133,6 +177,7 @@ static char *camera_fixup_setparams(int id, const char *settings)
 #endif
 
     params.set(android::CameraParameters::KEY_VIDEO_STABILIZATION, "false");
+    cap_video_size(params);
 
     /* ZSL */
     if (params.get(android::CameraParameters::KEY_RECORDING_HINT)) {
